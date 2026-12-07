@@ -1,6 +1,6 @@
 const { useState, useEffect, createElement: h } = React;
 
-const APP_VERSION = "v2.3.5-study-planning-preview";
+const APP_VERSION = "v2.4.0-life-balance-preview";
 
 const C = {
   music: "#7C3AED", musicBg: "#FAF5FF", musicBorder: "#C4B5FD", musicText: "#5B21B6",
@@ -1929,6 +1929,26 @@ function App() {
   const isWeekend = currentTime.getDay() === 0 || currentTime.getDay() === 6;
   const [schedType, setSchedType] = useState(isWeekend ? "weekend" : "club");
 
+  // v2.4: 生活が回ることを最優先にするため、睡眠目標と日ごとの実績を
+  // 既存スケジュールとは別キーで保存する。生活記録だけで今日の予定は変更しない。
+  const [lifeSettings, setLifeSettings] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("riff_life_settings_v1") ||
+        '{"targetBed":"23:30","targetWake":"07:15"}');
+    } catch (e) {
+      return { targetBed: "23:30", targetWake: "07:15" };
+    }
+  });
+  const [dailyLifeRecords, setDailyLifeRecords] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("riff_daily_life_v1") || "{}"); }
+    catch (e) { return {}; }
+  });
+  const saveLifeSettings = (field, value) => setLifeSettings(prev => {
+    const next = { ...prev, [field]: value };
+    try { localStorage.setItem("riff_life_settings_v1", JSON.stringify(next)); } catch (e) {}
+    return next;
+  });
+
   const [schedules, setSchedules] = useState(() => {
     try {
       const saved = window.localStorage ? localStorage.getItem("shin_schedules_v9") : null;
@@ -2690,6 +2710,50 @@ function App() {
   });
   const todayCustomEntries = todayCustomCatalog[dailyPlanKey] || {};
   const resolveTodayTask = id => ALL_TASKS_BY_ID[id] || todayCustomEntries[id] || null;
+
+  const todayLife = dailyLifeRecords[todayDateKey] || { bed: "", wake: "" };
+  const saveTodayLife = (field, value) => setDailyLifeRecords(prev => {
+    const next = { ...prev,
+      [todayDateKey]: { ...(prev[todayDateKey] || {}), [field]: value } };
+    try { localStorage.setItem("riff_daily_life_v1", JSON.stringify(next)); } catch (e) {}
+    return next;
+  });
+  const clockMinutes = value => {
+    const match = String(value || "").match(/^(\d{1,2}):(\d{2})$/);
+    if (!match) return null;
+    const hour = Number(match[1]), minute = Number(match[2]);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute) ||
+        hour < 0 || hour > 24 || minute < 0 || minute > 59) return null;
+    return hour * 60 + minute;
+  };
+  const sleepMinutes = (() => {
+    const bed = clockMinutes(todayLife.bed);
+    let wake = clockMinutes(todayLife.wake);
+    if (bed == null || wake == null) return null;
+    if (wake <= bed) wake += 24 * 60;
+    const result = wake - bed;
+    return result > 0 && result <= 16 * 60 ? result : null;
+  })();
+  const todayMeasuredMinutes = { study: 0, music: 0, python: 0 };
+  Object.entries(taskSessions).forEach(([taskId, records]) => {
+    const task = resolveTodayTask(taskId);
+    const genre = task?.genre;
+    if (!todayMeasuredMinutes.hasOwnProperty(genre)) return;
+    (records || []).forEach(record => {
+      if (String(record.at || "").slice(0, 10) !== todayDateKey) return;
+      todayMeasuredMinutes[genre] += Math.max(0, Number(record.seconds) || 0) / 60;
+    });
+  });
+  Object.keys(todayMeasuredMinutes).forEach(key => {
+    todayMeasuredMinutes[key] = Math.round(todayMeasuredMinutes[key]);
+  });
+  const nowMinutes = currentTime.getHours() * 60 + currentTime.getMinutes();
+  const nextScheduleItem = todaySched.items.find(item => {
+    const start = clockMinutes(String(item.t || "").split("〜")[0]);
+    if (start == null) return false;
+    return start >= nowMinutes && !checkedItems[scheduleCheckKey(item.id)];
+  }) || todaySched.items.find(item => !checkedItems[scheduleCheckKey(item.id)]) || null;
+
   const priorDailyPlan = dailyPlans[dailyPlanKey];
   const todayPinned = priorDailyPlan?.fingerprint === dailyTemplateFingerprint
     ? (priorDailyPlan.pinned || {}) : {};
@@ -4031,6 +4095,58 @@ function App() {
               }
             }, "現在地: " + stageInfo[currentStageKey].label + "（" + stageInfo[currentStageKey].period + "）")
           )
+        ),
+
+        /* v2.4: 生活・時間配分サマリー。記録は予定の自動変更権限を持たない。 */
+        h('div', { style: { background: "#FFFFFF", borderRadius: "10px",
+          border: `1px solid ${C.border}`, padding: "12px 14px" } },
+          h('div', { style: { fontSize: "16px", fontWeight: 900, marginBottom: "8px" } },
+            "🌙 今日を回すための確認"),
+          h('div', { style: { fontSize: "12px", color: C.sub, lineHeight: 1.6,
+            marginBottom: "10px" } },
+            "睡眠と3つの活動の実績を確認します。ここへの入力だけで、今日の予定は自動変更しません。"),
+          h('div', { style: { display: "grid",
+            gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))",
+            gap: "8px", marginBottom: "10px" } },
+            h('div', { style: { padding: "9px", borderRadius: "8px", background: "#F8FAFC" } },
+              h('div', { style: { fontSize: "12px", fontWeight: 900, color: C.sub } }, "昨夜の就寝"),
+              h('input', { type: "time", className: "time-input-inline",
+                value: todayLife.bed || "", onChange: e => saveTodayLife("bed", e.target.value),
+                style: { marginTop: "5px", width: "100%" } })),
+            h('div', { style: { padding: "9px", borderRadius: "8px", background: "#F8FAFC" } },
+              h('div', { style: { fontSize: "12px", fontWeight: 900, color: C.sub } }, "今日の起床"),
+              h('input', { type: "time", className: "time-input-inline",
+                value: todayLife.wake || "", onChange: e => saveTodayLife("wake", e.target.value),
+                style: { marginTop: "5px", width: "100%" } })),
+            h('div', { style: { padding: "9px", borderRadius: "8px",
+              background: sleepMinutes != null && sleepMinutes < 7 * 60 ? "#FEF2F2" : "#F0FDF4" } },
+              h('div', { style: { fontSize: "12px", fontWeight: 900, color: C.sub } }, "睡眠"),
+              h('div', { style: { marginTop: "5px", fontSize: "18px", fontWeight: 900 } },
+                sleepMinutes == null ? "未記録" :
+                  Math.floor(sleepMinutes / 60) + "時間" + (sleepMinutes % 60) + "分"),
+              h('div', { style: { fontSize: "11px", color: C.muted, marginTop: "3px" } },
+                "目標 " + lifeSettings.targetBed + " → " + lifeSettings.targetWake))
+          ),
+          h('div', { style: { display: "grid",
+            gridTemplateColumns: "repeat(3,minmax(0,1fr))", gap: "7px" } },
+            [
+              ["📚 学業", todayMeasuredMinutes.study, C.studyText, "#EFF6FF"],
+              ["🎸 音楽制作", todayMeasuredMinutes.music, C.musicText, "#FAF5FF"],
+              ["💻 プログラム開発", todayMeasuredMinutes.python, C.codeText, "#ECFDF5"]
+            ].map(([label, minutes, color, bg]) => h('div', { key: label,
+              style: { padding: "9px 6px", textAlign: "center", borderRadius: "8px",
+                background: bg, minWidth: 0 } },
+              h('div', { style: { fontSize: "11px", fontWeight: 900, color } }, label),
+              h('div', { style: { fontSize: "16px", fontWeight: 900, color, marginTop: "3px" } },
+                minutes + "分")))
+          ),
+          h('div', { style: { marginTop: "10px", padding: "9px 10px",
+            borderRadius: "8px", background: "#FFFBEB", border: "1px solid #FDE68A" } },
+            h('div', { style: { fontSize: "12px", fontWeight: 900, color: "#92400E" } },
+              "▶ 次にやること"),
+            h('div', { style: { fontSize: "14px", fontWeight: 800, marginTop: "3px" } },
+              nextScheduleItem ? nextScheduleItem.t + "　" + nextScheduleItem.a :
+                "今日の予定はすべて完了しています。"))
         ),
 
         /* 1. 今日のスケジュール（アコーディオン） */
