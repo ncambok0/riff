@@ -2863,6 +2863,56 @@ function App() {
     setAssignmentWarning("");
     setTodayReplanPreview(null);
   };
+  const deleteTodayCustomTask = (slotId, taskId) => {
+    const task = todayCustomEntries[taskId];
+    if (!task?.custom) return;
+    if (window.confirm && !window.confirm("「" + taskShortTitle(task) + "」を今日の予定から削除しますか？")) return;
+
+    const nextSlots = { ...todaySlots,
+      [slotId]: (todaySlots[slotId] || []).filter(id => id !== taskId) };
+    const nextPinned = { ...todayPinned,
+      [slotId]: (todayPinned[slotId] || []).filter(id => id !== taskId) };
+    persistDailySlots(nextSlots, nextPinned);
+
+    setTodayCustomCatalog(prev => {
+      const day = { ...(prev[dailyPlanKey] || {}) };
+      delete day[taskId];
+      const next = { ...prev, [dailyPlanKey]: day };
+      try { localStorage.setItem("riff_daily_custom_catalog_v1", JSON.stringify(next)); }
+      catch (e) {}
+      return next;
+    });
+
+    setCheckedItems(prev => {
+      const next = { ...prev };
+      delete next[taskId];
+      try { localStorage.setItem("shin_checks_v9", JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
+    setTaskSessions(prev => {
+      const next = { ...prev };
+      delete next[taskId];
+      try { localStorage.setItem("riff_task_sessions_v1", JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
+    setActiveTaskTimers(prev => {
+      const next = { ...prev };
+      delete next[taskId];
+      try { localStorage.setItem("riff_active_timers_v1", JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
+    setTaskEstimateOverrides(prev => {
+      const next = { ...prev };
+      delete next[taskId];
+      try { localStorage.setItem("riff_task_estimate_overrides_v1", JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
+    setOpenTodayLinkFor(null);
+    setOpenTodayAddFor(null);
+    setTodayReplanPreview(null);
+    setTodayReplanNotice("「" + taskShortTitle(task) + "」を今日の予定から削除しました。");
+  };
+
   // 計測と目安の更新は今日の割当を変更しない。本人が押したときだけ変更案を生成。
   const dailyReplanSignature = () => JSON.stringify(
     todaySched.items.map(item => [item.id, item.t,
@@ -3819,7 +3869,13 @@ function App() {
                 h('button', { type: "button", className: "btn-action",
                   style: { fontSize: "11px", padding: "5px 7px" },
                   onClick: () => openTodayReplacement(item.id, stepId, task) },
-                  "入れ替え")),
+                  "入れ替え"),
+              task.custom && h('button', { type: "button", className: "btn-action",
+                style: { fontSize: "11px", padding: "5px 7px",
+                  color: "#B91C1C", background: "#FEF2F2",
+                  border: "1px solid #FECACA" },
+                onClick: () => deleteTodayCustomTask(item.id, task.id) },
+                "削除")),
             renderTaskActions(task, "", true)
           )),
           openTodayLinkFor === editKey && firstEditable &&
