@@ -33,6 +33,7 @@
 - riff_custom_schools_v1
 - riff_daily_custom_catalog_v1
 - riff_daily_plans_v1
+- riff_deadline_tasks_v1
 - riff_feedback_private_repo_v1
 - riff_hidden_schools_v1
 - riff_study_completed_at_v1
@@ -60,3 +61,11 @@
 - 旧データを読めなくする変更を行わない
 - 構造変更は「読み取り互換 → 新形式への追記 → 十分な実機確認 → 旧形式整理」の順
 - ①のチェックシートで不具合が出た場合、構造変更由来か既存由来か切り分けられる粒度でコミットする
+
+
+## v2.4 期限付き課題・週次実績（試作）
+- `riff_deadline_tasks_v1` stores local-only records: `{id, title, dueDate, completed, createdAt, completedAt?}`.
+- Pending items are sorted by due date, with overdue items first. Completion preserves the record; completed items are collapsed by default.
+- Deadline entry and completion never modify or reschedule the daily timetable.
+- Weekly activity totals use the browser's local calendar week (Monday through today), derived from `riff_task_sessions_v1`. Study, music, and programming remain separate. This is a sum of recorded sessions, not a target or a recommendation.
+- No cloud synchronization, schedule injection, or automatic re-planning is included.
