@@ -2114,26 +2114,21 @@ function App() {
     catch (e) {}
     return next;
   });
-  // v2.3.4: これまで本人が設定した時間を全件いったん解除。
-  // 手動設定があった作業だけ初期目安を5分（仮）にする。
-  // 他の作業の元々の仮見積もりと、実際に計った履歴は消さない。
+  // v2.3.4で既に「5分（仮）」へ移行済みのIDだけ、その状態を維持する。
+  // まだ移行されていない既存データは、本人が設定した見積もり時間を保持する。
   const [resetToFiveTaskIds] = useState(() => {
     try {
       const key = "riff_manual_time_reset_v234_done";
-      const existing = JSON.parse(localStorage.getItem("riff_task_initial_five_v1") || "[]");
-      if (localStorage.getItem(key) === "1") {
-        return Object.fromEntries((Array.isArray(existing) ? existing : [])
-          .map(id => [id, true]));
+      const rawExisting = localStorage.getItem("riff_task_initial_five_v1");
+      const parsedExisting = rawExisting == null ? [] : JSON.parse(rawExisting);
+      const saved = Array.isArray(parsedExisting) ? parsedExisting : [];
+      if (localStorage.getItem(key) !== "1") {
+        if (rawExisting == null) {
+          localStorage.setItem("riff_task_initial_five_v1", JSON.stringify(saved));
+        }
+        localStorage.setItem(key, "1");
       }
-      const prior = JSON.parse(localStorage.getItem("riff_task_estimate_overrides_v1") || "{}");
-      const saved = Array.isArray(existing) ? existing : [];
-      const previouslySet = prior && typeof prior === "object" && !Array.isArray(prior)
-        ? Object.keys(prior).filter(id => Number(prior[id]) > 0) : [];
-      const ids = Array.from(new Set([...saved, ...previouslySet]));
-      localStorage.setItem("riff_task_initial_five_v1", JSON.stringify(ids));
-      localStorage.setItem("riff_task_estimate_overrides_v1", "{}");
-      localStorage.setItem(key, "1");
-      return Object.fromEntries(ids.map(id => [id, true]));
+      return Object.fromEntries(saved.map(id => [id, true]));
     } catch (e) { return {}; }
   });
   const [taskEstimateOverrides, setTaskEstimateOverrides] = useState(() => {
@@ -2686,6 +2681,12 @@ function App() {
 
   const todaySched = schedules[schedType] || schedules.club;
   const todayDateKey = [currentTime.getFullYear(), String(currentTime.getMonth() + 1).padStart(2, "0"), String(currentTime.getDate()).padStart(2, "0")].join("-");
+  const localDateKeyFromTimestamp = value => {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return "";
+    return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"),
+      String(date.getDate()).padStart(2, "0")].join("-");
+  };
   const scheduleCheckKey = (id) => "sched@" + todayDateKey + ":" + schedType + ":" + id;
   const setTodayCustomTask = (itemId, text) => {
     const key = scheduleCheckKey(itemId);
@@ -2740,7 +2741,7 @@ function App() {
     const genre = task?.genre;
     if (!todayMeasuredMinutes.hasOwnProperty(genre)) return;
     (records || []).forEach(record => {
-      if (String(record.at || "").slice(0, 10) !== todayDateKey) return;
+      if (localDateKeyFromTimestamp(record.at) !== todayDateKey) return;
       todayMeasuredMinutes[genre] += Math.max(0, Number(record.seconds) || 0) / 60;
     });
   });
