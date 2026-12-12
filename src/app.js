@@ -696,6 +696,25 @@ const taskShortTitle = source => {
     shortened.slice(0, 31).replace(/[、，のを・]+$/, "") + "…";
 };
 const taskMinutes = task => task.estimateMinutes || 0;
+const isCalendarDateKey = value => {
+  if (typeof value !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 &&
+    date.getDate() === day;
+};
+const localDateKeyFromTimestamp = value => {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0")].join("-");
+};
+const localWeekStartDateKey = value => {
+  const date = new Date(value);
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+  return localDateKeyFromTimestamp(date);
+};
 const stepMinutes = step => (step.subtasks || []).reduce((sum, task) => sum + taskMinutes(task), 0);
 const formatTaskMinutes = minutes => minutes >= 60
   ? Math.floor(minutes / 60) + "時間" + (minutes % 60 ? minutes % 60 + "分" : "")
@@ -1943,6 +1962,39 @@ function App() {
     try { return JSON.parse(localStorage.getItem("riff_daily_life_v1") || "{}"); }
     catch (e) { return {}; }
   });
+  // v2.4: 期限付き課題は既存時間割から独立してローカル保存する。
+  const [deadlineTasks, setDeadlineTasks] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("riff_deadline_tasks_v1") || "[]");
+      return Array.isArray(saved) ? saved.filter(item => item &&
+        typeof item.id === "string" && String(item.title || "").trim() &&
+        isCalendarDateKey(item.dueDate) && typeof item.completed === "boolean") : [];
+    } catch (e) { return []; }
+  });
+  const [deadlineTitleDraft, setDeadlineTitleDraft] = useState("");
+  const [deadlineDateDraft, setDeadlineDateDraft] = useState("");
+  const persistDeadlineTasks = update => setDeadlineTasks(prev => {
+    const next = typeof update === "function" ? update(prev) : update;
+    try { localStorage.setItem("riff_deadline_tasks_v1", JSON.stringify(next)); }
+    catch (e) {}
+    return next;
+  });
+  const addDeadlineTask = () => {
+    const title = deadlineTitleDraft.trim();
+    if (!title || !isCalendarDateKey(deadlineDateDraft)) return;
+    persistDeadlineTasks(prev => [...prev, {
+      id: "deadline-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8),
+      title, dueDate: deadlineDateDraft, completed: false,
+      createdAt: new Date().toISOString()
+    }]);
+    setDeadlineTitleDraft("");
+    setDeadlineDateDraft("");
+  };
+  const toggleDeadlineTask = id => persistDeadlineTasks(prev => prev.map(item => {
+    if (item.id !== id) return item;
+    const completed = !item.completed;
+    return { ...item, completed, completedAt: completed ? new Date().toISOString() : null };
+  }));
   const saveLifeSettings = (field, value) => setLifeSettings(prev => {
     const next = { ...prev, [field]: value };
     try { localStorage.setItem("riff_life_settings_v1", JSON.stringify(next)); } catch (e) {}
@@ -2681,12 +2733,6 @@ function App() {
 
   const todaySched = schedules[schedType] || schedules.club;
   const todayDateKey = [currentTime.getFullYear(), String(currentTime.getMonth() + 1).padStart(2, "0"), String(currentTime.getDate()).padStart(2, "0")].join("-");
-  const localDateKeyFromTimestamp = value => {
-    const date = new Date(value);
-    if (!Number.isFinite(date.getTime())) return "";
-    return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"),
-      String(date.getDate()).padStart(2, "0")].join("-");
-  };
   const scheduleCheckKey = (id) => "sched@" + todayDateKey + ":" + schedType + ":" + id;
   const setTodayCustomTask = (itemId, text) => {
     const key = scheduleCheckKey(itemId);
@@ -2748,6 +2794,40 @@ function App() {
   Object.keys(todayMeasuredMinutes).forEach(key => {
     todayMeasuredMinutes[key] = Math.round(todayMeasuredMinutes[key]);
   });
+  const weekStartDateKey = localWeekStartDateKey(currentTime);
+  const weeklyMeasuredMinutes = { study: 0, music: 0, python: 0 };
+  Object.entries(taskSessions).forEach(([taskId, records]) => {
+    const genre = resolveTodayTask(taskId)?.genre;
+    if (!Object.prototype.hasOwnProperty.call(weeklyMeasuredMinutes, genre)) return;
+    (records || []).forEach(record => {
+      const recordDateKey = localDateKeyFromTimestamp(record.at);
+      if (!recordDateKey || recordDateKey < weekStartDateKey ||
+          recordDateKey > todayDateKey) return;
+      weeklyMeasuredMinutes[genre] += Math.max(0, Number(record.seconds) || 0) / 60;
+    });
+  });
+  Object.keys(weeklyMeasuredMinutes).forEach(key => {
+    weeklyMeasuredMinutes[key] = Math.round(weeklyMeasuredMinutes[key]);
+  });
+  const sortedDeadlineTasks = [...deadlineTasks].sort((a, b) =>
+    Number(a.completed) - Number(b.completed) ||
+    String(a.dueDate).localeCompare(String(b.dueDate)) ||
+    String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+  const pendingDeadlineTasks = sortedDeadlineTasks.filter(item => !item.completed);
+  const completedDeadlineTasks = sortedDeadlineTasks.filter(item => item.completed);
+  const renderDeadlineTaskRow = item => h('label', { key: item.id,
+    style: { display: "flex", alignItems: "center", gap: "8px", padding: "7px 0",
+      borderBottom: `1px solid ${C.border}`, cursor: "pointer" } },
+    h('input', { type: "checkbox", checked: !!item.completed,
+      onChange: () => toggleDeadlineTask(item.id),
+      "aria-label": item.title + " 完了" }),
+    h('span', { style: { flex: 1, minWidth: 0,
+      textDecoration: item.completed ? "line-through" : "none" } }, item.title),
+    h('span', { style: { fontSize: "12px", fontWeight: 800,
+      color: item.dueDate < todayDateKey ? "#B91C1C" :
+        item.dueDate === todayDateKey ? "#92400E" : C.sub } },
+      item.dueDate < todayDateKey ? "期限超過 · " + item.dueDate :
+        item.dueDate === todayDateKey ? "今日まで" : item.dueDate));
   const nowMinutes = currentTime.getHours() * 60 + currentTime.getMinutes();
   const nextScheduleItem = todaySched.items.find(item => {
     const start = clockMinutes(String(item.t || "").split("〜")[0]);
@@ -4142,12 +4222,62 @@ function App() {
                 minutes + "分")))
           ),
           h('div', { style: { marginTop: "10px", padding: "9px 10px",
+            borderRadius: "8px", background: "#F8FAFC", border: `1px solid ${C.border}` } },
+            h('div', { style: { fontSize: "12px", fontWeight: 900, color: C.sub } },
+              "今週の実績（月曜〜今日） · " + weekStartDateKey + "〜" + todayDateKey),
+            h('div', { style: { display: "grid",
+              gridTemplateColumns: "repeat(3,minmax(0,1fr))", gap: "7px", marginTop: "6px" } },
+              [
+                ["📚 学業", weeklyMeasuredMinutes.study, C.studyText],
+                ["🎸 音楽制作", weeklyMeasuredMinutes.music, C.musicText],
+                ["💻 開発", weeklyMeasuredMinutes.python, C.codeText]
+              ].map(([label, minutes, color]) => h('div', { key: label,
+                style: { textAlign: "center", padding: "5px 2px" } },
+                h('div', { style: { fontSize: "11px", fontWeight: 800, color } }, label),
+                h('div', { style: { fontSize: "14px", fontWeight: 900, color } },
+                  minutes + "分"))))
+          ),
+          h('div', { style: { marginTop: "10px", padding: "9px 10px",
             borderRadius: "8px", background: "#FFFBEB", border: "1px solid #FDE68A" } },
             h('div', { style: { fontSize: "12px", fontWeight: 900, color: "#92400E" } },
               "▶ 次にやること"),
             h('div', { style: { fontSize: "14px", fontWeight: 800, marginTop: "3px" } },
               nextScheduleItem ? nextScheduleItem.t + "　" + nextScheduleItem.a :
                 "今日の予定はすべて完了しています。"))
+        ),
+
+        /* v2.4: 期限付き課題。期限順に表示し、時間割の自動変更は行わない。 */
+        h('div', { style: { background: "#FFFFFF", borderRadius: "10px",
+          border: `1px solid ${C.border}`, padding: "12px 14px", marginBottom: "10px" } },
+          h('div', { style: { fontSize: "16px", fontWeight: 900, marginBottom: "4px" } },
+            "📌 期限のある課題"),
+          h('div', { style: { fontSize: "12px", color: C.sub, lineHeight: 1.6,
+            marginBottom: "8px" } },
+            "未完了の課題を期限順に表示します。登録や完了記録で今日の予定は変わりません。"),
+          h('div', { style: { display: "grid",
+            gridTemplateColumns: "minmax(0,1fr) 150px auto", gap: "6px", marginBottom: "8px" } },
+            h('input', { type: "text", value: deadlineTitleDraft,
+              onChange: e => setDeadlineTitleDraft(e.target.value),
+              placeholder: "課題名", "aria-label": "期限付き課題名",
+              maxLength: 120, style: { minWidth: 0, padding: "8px" } }),
+            h('input', { type: "date", value: deadlineDateDraft,
+              onChange: e => setDeadlineDateDraft(e.target.value),
+              "aria-label": "課題の期限", style: { minWidth: 0, padding: "7px" } }),
+            h('button', { type: "button", className: "btn-action",
+              disabled: !deadlineTitleDraft.trim() || !isCalendarDateKey(deadlineDateDraft),
+              onClick: addDeadlineTask,
+              style: { color: "#FFFFFF", background: C.study, padding: "7px 10px" } },
+              "追加")
+          ),
+          pendingDeadlineTasks.length
+            ? h('div', null, pendingDeadlineTasks.map(renderDeadlineTaskRow))
+            : h('div', { style: { color: C.muted, fontSize: "13px", padding: "5px 0" } },
+                "登録された未完了課題はありません。"),
+          completedDeadlineTasks.length > 0 && h('details', { style: { marginTop: "8px" } },
+            h('summary', { style: { cursor: "pointer", color: C.sub, fontSize: "12px" } },
+              "完了済み " + completedDeadlineTasks.length + "件"),
+            h('div', { style: { marginTop: "4px" } },
+              completedDeadlineTasks.map(renderDeadlineTaskRow)))
         ),
 
         /* 1. 今日のスケジュール（アコーディオン） */
