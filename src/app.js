@@ -1,6 +1,6 @@
 const { useState, useEffect, createElement: h } = React;
 
-const APP_VERSION = "v2.4.0-life-balance-preview";
+const APP_VERSION = "v2.4.1-deadlines-weekly-preview";
 
 const C = {
   music: "#7C3AED", musicBg: "#FAF5FF", musicBorder: "#C4B5FD", musicText: "#5B21B6",
@@ -1943,6 +1943,37 @@ function App() {
     try { return JSON.parse(localStorage.getItem("riff_daily_life_v1") || "{}"); }
     catch (e) { return {}; }
   });
+
+  // v2.4.1: 学校・塾などの期限付き課題。期限情報は予定を自動変更せず、
+  // 今日の優先判断材料としてだけ使う。
+  const [deadlineTasks, setDeadlineTasks] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("riff_deadline_tasks_v1") || "[]"); }
+    catch (e) { return []; }
+  });
+  const [deadlineDraft, setDeadlineDraft] = useState({
+    title: "", dueDate: "", genre: "study", minutes: "20"
+  });
+  const saveDeadlineTasks = rows => {
+    setDeadlineTasks(rows);
+    try { localStorage.setItem("riff_deadline_tasks_v1", JSON.stringify(rows)); } catch (e) {}
+  };
+  const addDeadlineTask = () => {
+    const title = String(deadlineDraft.title || "").trim();
+    const dueDate = String(deadlineDraft.dueDate || "");
+    const minutes = Number(deadlineDraft.minutes);
+    if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) ||
+        !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return;
+    saveDeadlineTasks([...deadlineTasks, {
+      id: "deadline-" + Date.now(), title, dueDate,
+      genre: RIFF_GENRES[deadlineDraft.genre] ? deadlineDraft.genre : "study",
+      minutes, done: false, createdAt: new Date().toISOString()
+    }]);
+    setDeadlineDraft(prev => ({ ...prev, title: "", minutes: "20" }));
+  };
+  const toggleDeadlineTask = id => saveDeadlineTasks(deadlineTasks.map(row =>
+    row.id === id ? { ...row, done: !row.done } : row));
+  const deleteDeadlineTask = id => saveDeadlineTasks(deadlineTasks.filter(row => row.id !== id));
+
   const saveLifeSettings = (field, value) => setLifeSettings(prev => {
     const next = { ...prev, [field]: value };
     try { localStorage.setItem("riff_life_settings_v1", JSON.stringify(next)); } catch (e) {}
@@ -2753,6 +2784,54 @@ function App() {
     if (start == null) return false;
     return start >= nowMinutes && !checkedItems[scheduleCheckKey(item.id)];
   }) || todaySched.items.find(item => !checkedItems[scheduleCheckKey(item.id)]) || null;
+
+  const sortedDeadlineTasks = [...deadlineTasks].sort((a, b) =>
+    Number(!!a.done) - Number(!!b.done) ||
+    String(a.dueDate || "").localeCompare(String(b.dueDate || "")) ||
+    String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+  const openDeadlineTasks = sortedDeadlineTasks.filter(row => !row.done);
+  const urgentDeadlineTask = openDeadlineTasks[0] || null;
+  const deadlineDaysLeft = dueDate => {
+    const due = new Date(String(dueDate) + "T00:00:00");
+    const today = new Date(todayDateKey + "T00:00:00");
+    return Math.round((due.getTime() - today.getTime()) / 86400000);
+  };
+
+  // 直近7日間は実測値だけを集計する。目標との差によって予定を自動変更しない。
+  const weekDates = Array.from({ length: 7 }, (_, index) => {
+    const d = new Date(currentTime);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - (6 - index));
+    return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"),
+      String(d.getDate()).padStart(2, "0")].join("-");
+  });
+  const weekDateSet = new Set(weekDates);
+  const weeklyMeasuredMinutes = { study: 0, music: 0, python: 0 };
+  Object.entries(taskSessions).forEach(([taskId, records]) => {
+    const task = ALL_TASKS_BY_ID[taskId] || todayCustomEntries[taskId] || null;
+    const genre = task?.genre;
+    if (!weeklyMeasuredMinutes.hasOwnProperty(genre)) return;
+    (records || []).forEach(record => {
+      const dateKey = String(record.at || "").slice(0, 10);
+      if (!weekDateSet.has(dateKey)) return;
+      weeklyMeasuredMinutes[genre] += Math.max(0, Number(record.seconds) || 0) / 60;
+    });
+  });
+  Object.keys(weeklyMeasuredMinutes).forEach(key => {
+    weeklyMeasuredMinutes[key] = Math.round(weeklyMeasuredMinutes[key]);
+  });
+  const weeklySleepRows = weekDates.map(dateKey => {
+    const row = dailyLifeRecords[dateKey] || {};
+    const bed = clockMinutes(row.bed), rawWake = clockMinutes(row.wake);
+    if (bed == null || rawWake == null) return null;
+    let wake = rawWake;
+    if (wake <= bed) wake += 24 * 60;
+    const minutes = wake - bed;
+    return minutes > 0 && minutes <= 16 * 60 ? minutes : null;
+  }).filter(value => value != null);
+  const weeklySleepAverage = weeklySleepRows.length
+    ? Math.round(weeklySleepRows.reduce((sum, value) => sum + value, 0) / weeklySleepRows.length)
+    : null;
 
   const priorDailyPlan = dailyPlans[dailyPlanKey];
   const todayPinned = priorDailyPlan?.fingerprint === dailyTemplateFingerprint
@@ -4203,6 +4282,105 @@ function App() {
             h('div', { style: { fontSize: "14px", fontWeight: 800, marginTop: "3px" } },
               nextScheduleItem ? nextScheduleItem.t + "　" + nextScheduleItem.a :
                 "今日の予定はすべて完了しています。"))
+        ),
+
+        /* v2.4.1: 期限付き課題。登録・完了・削除のみで、今日の予定は自動変更しない。 */
+        h('div', { style: { background: "#FFFFFF", borderRadius: "10px",
+          border: `1px solid ${C.border}`, padding: "12px 14px" } },
+          h('div', { style: { display: "flex", justifyContent: "space-between",
+            gap: "8px", alignItems: "center", flexWrap: "wrap", marginBottom: "8px" } },
+            h('div', { style: { fontSize: "16px", fontWeight: 900 } }, "📌 期限付き課題"),
+            urgentDeadlineTask && h('span', { style: { fontSize: "11px", fontWeight: 900,
+              padding: "4px 7px", borderRadius: "999px",
+              background: deadlineDaysLeft(urgentDeadlineTask.dueDate) <= 0 ? "#FEF2F2" : "#FFF7ED",
+              color: deadlineDaysLeft(urgentDeadlineTask.dueDate) <= 0 ? "#B91C1C" : "#9A3412" } },
+              deadlineDaysLeft(urgentDeadlineTask.dueDate) < 0 ? "期限超過" :
+              deadlineDaysLeft(urgentDeadlineTask.dueDate) === 0 ? "今日まで" :
+              "あと" + deadlineDaysLeft(urgentDeadlineTask.dueDate) + "日")),
+          h('div', { style: { fontSize: "12px", color: C.sub, lineHeight: 1.6,
+            marginBottom: "9px" } },
+            "学校・塾などの締切を登録します。期限が近くても、RIFFが今日の時間割を勝手に変更することはありません。"),
+          h('div', { style: { display: "grid",
+            gridTemplateColumns: "minmax(180px,2fr) minmax(130px,1fr) minmax(100px,1fr) 88px auto",
+            gap: "7px", alignItems: "end", marginBottom: "10px" } },
+            h('label', { style: { fontSize: "11px", fontWeight: 800 } }, "課題",
+              h('input', { type: "text", className: "time-input-inline",
+                value: deadlineDraft.title, placeholder: "例：数学ワーク提出",
+                style: { width: "100%", marginTop: "3px" },
+                onChange: e => setDeadlineDraft(prev => ({ ...prev, title: e.target.value })) })),
+            h('label', { style: { fontSize: "11px", fontWeight: 800 } }, "期限",
+              h('input', { type: "date", className: "time-input-inline",
+                value: deadlineDraft.dueDate, style: { width: "100%", marginTop: "3px" },
+                onChange: e => setDeadlineDraft(prev => ({ ...prev, dueDate: e.target.value })) })),
+            h('label', { style: { fontSize: "11px", fontWeight: 800 } }, "分野",
+              h('select', { className: "time-input-inline", value: deadlineDraft.genre,
+                style: { width: "100%", marginTop: "3px" },
+                onChange: e => setDeadlineDraft(prev => ({ ...prev, genre: e.target.value })) },
+                Object.entries(RIFF_GENRES).filter(([key]) => ["study","music","python"].includes(key))
+                  .map(([key, info]) => h('option', { key, value: key }, info.label)))),
+            h('label', { style: { fontSize: "11px", fontWeight: 800 } }, "目安",
+              h('input', { type: "number", min: 1, max: 1440, className: "time-input-inline",
+                value: deadlineDraft.minutes, style: { width: "100%", marginTop: "3px" },
+                onChange: e => setDeadlineDraft(prev => ({ ...prev, minutes: e.target.value })) })),
+            h('button', { type: "button", className: "btn-action",
+              style: { background: C.study, color: "#FFFFFF", minHeight: "38px" },
+              onClick: addDeadlineTask }, "追加")),
+          !sortedDeadlineTasks.length && h('div', { style: { fontSize: "12px",
+            color: C.muted, padding: "8px", background: "#F8FAFC", borderRadius: "7px" } },
+            "期限付き課題はまだありません。"),
+          sortedDeadlineTasks.slice(0, 8).map(row => {
+            const days = deadlineDaysLeft(row.dueDate);
+            const info = RIFF_GENRES[row.genre] || RIFF_GENRES.study;
+            return h('div', { key: row.id, style: { display: "flex", gap: "8px",
+              alignItems: "center", flexWrap: "wrap", padding: "8px 0",
+              borderTop: "1px solid " + C.border, opacity: row.done ? 0.55 : 1 } },
+              h('input', { type: "checkbox", className: "custom-checkbox-interactive",
+                checked: !!row.done, onChange: () => toggleDeadlineTask(row.id),
+                "aria-label": row.title + "の完了" }),
+              h('div', { style: { flex: "1 1 220px", minWidth: 0 } },
+                h('div', { style: { fontWeight: 900, fontSize: "13px",
+                  textDecoration: row.done ? "line-through" : "none",
+                  overflowWrap: "anywhere" } }, row.title),
+                h('div', { style: { fontSize: "11px", color: C.muted, marginTop: "2px" } },
+                  info.icon + " " + info.label + "・目安" + row.minutes + "分・" + row.dueDate)),
+              !row.done && h('span', { style: { fontSize: "11px", fontWeight: 900,
+                color: days <= 0 ? "#B91C1C" : days <= 3 ? "#9A3412" : C.sub } },
+                days < 0 ? Math.abs(days) + "日超過" : days === 0 ? "今日まで" : "あと" + days + "日"),
+              h('button', { type: "button", className: "btn-action",
+                style: { fontSize: "11px", color: "#B91C1C", background: "#FEF2F2",
+                  border: "1px solid #FECACA" },
+                onClick: () => deleteDeadlineTask(row.id) }, "削除"));
+          })
+        ),
+
+        /* v2.4.1: 直近7日間の実績。比較材料であり自動再計画には使わない。 */
+        h('div', { style: { background: "#FFFFFF", borderRadius: "10px",
+          border: `1px solid ${C.border}`, padding: "12px 14px" } },
+          h('div', { style: { fontSize: "16px", fontWeight: 900, marginBottom: "5px" } },
+            "📊 直近7日間のバランス"),
+          h('div', { style: { fontSize: "12px", color: C.sub, lineHeight: 1.6,
+            marginBottom: "9px" } },
+            "実測だけを集計します。まず傾向を見るための表示で、ここから予定を自動変更しません。"),
+          h('div', { style: { display: "grid",
+            gridTemplateColumns: "repeat(4,minmax(0,1fr))", gap: "7px" } },
+            [
+              ["🌙 睡眠平均",
+                weeklySleepAverage == null ? "未記録" :
+                  Math.floor(weeklySleepAverage / 60) + "時間" + (weeklySleepAverage % 60) + "分",
+                "#334155", "#F8FAFC"],
+              ["📚 学業", weeklyMeasuredMinutes.study + "分", C.studyText, "#EFF6FF"],
+              ["🎸 音楽制作", weeklyMeasuredMinutes.music + "分", C.musicText, "#FAF5FF"],
+              ["💻 プログラム開発", weeklyMeasuredMinutes.python + "分", C.codeText, "#ECFDF5"]
+            ].map(([label, value, color, bg]) => h('div', { key: label,
+              style: { padding: "9px 6px", textAlign: "center",
+                borderRadius: "8px", background: bg, minWidth: 0 } },
+              h('div', { style: { fontSize: "11px", fontWeight: 900, color } }, label),
+              h('div', { style: { fontSize: "15px", fontWeight: 900,
+                color, marginTop: "3px", overflowWrap: "anywhere" } }, value))),
+          ),
+          h('div', { style: { fontSize: "11px", color: C.muted, marginTop: "7px" } },
+            "睡眠記録 " + weeklySleepRows.length + "/7日・期間 " +
+              weekDates[0] + "〜" + weekDates[6])
         ),
 
         /* 1. 今日のスケジュール（アコーディオン） */
