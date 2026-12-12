@@ -2756,7 +2756,15 @@ function App() {
     catch (e) { return {}; }
   });
   const todayCustomEntries = todayCustomCatalog[dailyPlanKey] || {};
+  const historicalCustomTasksById = {};
+  Object.values(todayCustomCatalog).forEach(entries => {
+    if (entries && typeof entries === "object" && !Array.isArray(entries)) {
+      Object.assign(historicalCustomTasksById, entries);
+    }
+  });
   const resolveTodayTask = id => ALL_TASKS_BY_ID[id] || todayCustomEntries[id] || null;
+  const resolveHistoricalTask = id =>
+    ALL_TASKS_BY_ID[id] || historicalCustomTasksById[id] || null;
 
   const todayLife = dailyLifeRecords[todayDateKey] || { bed: "", wake: "" };
   const saveTodayLife = (field, value) => setDailyLifeRecords(prev => {
@@ -2797,7 +2805,7 @@ function App() {
   const weekStartDateKey = localWeekStartDateKey(currentTime);
   const weeklyMeasuredMinutes = { study: 0, music: 0, python: 0 };
   Object.entries(taskSessions).forEach(([taskId, records]) => {
-    const genre = resolveTodayTask(taskId)?.genre;
+    const genre = resolveHistoricalTask(taskId)?.genre;
     if (!Object.prototype.hasOwnProperty.call(weeklyMeasuredMinutes, genre)) return;
     (records || []).forEach(record => {
       const recordDateKey = localDateKeyFromTimestamp(record.at);
